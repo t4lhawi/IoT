@@ -1,7 +1,9 @@
 import csv
+import logging
+from datetime import date
+from django.conf import settings
 from django.core.paginator import Paginator
-from django.http import HttpResponse
-from django.shortcuts import render
+from django.http import FileResponse, Http404, HttpResponse
 from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -11,11 +13,22 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from .models import AlerteHistorique
 
+from .telegram import (
+    TelegramConfigurationError,
+    TelegramDeliveryError,
+    send_telegram_alert,
+)
+
+logger = logging.getLogger(__name__)
+
+
 @csrf_exempt
 def api_alerts(request):
     if request.method == "POST":
         try:
-            body = json.loads(request.body.decode("utf-8"))
+            body = json.loads(request.body)
+            if not isinstance(body, dict):
+                return JsonResponse({"status": "error", "detail": "JSON object attendu."}, status=400)
             alerte = AlerteHistorique.objects.create(
                 numero_alerte=int(body.get("numero_alerte", 1)),
                 operateur=body.get("operateur", "Opérateur 1"),
@@ -23,9 +36,29 @@ def api_alerts(request):
                 humidity=float(body.get("humidity", 0)),
                 message=body.get("message", "Dépassement de seuil"),
             )
-            return JsonResponse({"status": "ok", "id": alerte.id}, status=201)
-        except Exception as e:
-            return JsonResponse({"status": "error", "detail": str(e)}, status=400)
+        except (json.JSONDecodeError, TypeError, ValueError) as error:
+            return JsonResponse({"status": "error", "detail": str(error)}, status=400)
+
+        try:
+            send_telegram_alert(alerte)
+            telegram_status = {"status": "sent"}
+        except TelegramConfigurationError:
+            logger.error("Telegram alert not sent: bot token or chat ID is not configured.")
+            telegram_status = {
+                "status": "not_configured",
+                "detail": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on the server.",
+            }
+        except TelegramDeliveryError:
+            logger.error("Telegram alert delivery failed.")
+            telegram_status = {
+                "status": "failed",
+                "detail": "The alert was saved, but Telegram delivery failed.",
+            }
+
+        return JsonResponse(
+            {"status": "ok", "id": alerte.id, "telegram": telegram_status},
+            status=201,
+        )
 
     # Méthode GET : renvoie les 20 dernières alertes pour l'interface web
     alertes = AlerteHistorique.objects.order_by("-date_heure")[:20]
@@ -59,43 +92,55 @@ def receive_data(request):
     return Response({"error": "Données invalides"}, status=400)
 
 
-def dashboard(request):
-    latest = SensorReading.objects.order_by('-timestamp').first()
+@api_view(["GET"])
+def api_readings(request):
+    readings = SensorReading.objects.order_by("-timestamp")
 
-    # 20 dernières mesures dans l'ordre chronologique pour les 2 graphes
-    recent = list(SensorReading.objects.order_by('-timestamp')[:20])
-    recent.reverse()
+    start = request.query_params.get("start")
+    end = request.query_params.get("end")
+    try:
+        if start:
+            readings = readings.filter(timestamp__date__gte=date.fromisoformat(start))
+        if end:
+            readings = readings.filter(timestamp__date__lte=date.fromisoformat(end))
+    except ValueError:
+        return Response({"error": "Les dates doivent être au format AAAA-MM-JJ."}, status=400)
 
-    labels = [_format_dt(r.timestamp, "%d/%m %H:%M:%S") for r in recent]
-    temperatures = [r.temperature for r in recent]
-    humidities = [r.humidity for r in recent]
+    try:
+        page_size = int(request.query_params.get("page_size", 50))
+        if not 1 <= page_size <= 100:
+            raise ValueError
+    except ValueError:
+        return Response({"error": "page_size doit être compris entre 1 et 100."}, status=400)
 
-    return render(request, 'sensor_data/dashboard.html', {
-        'latest': latest,
-        'labels': labels,
-        'temperatures': temperatures,
-        'humidities': humidities,
+    paginator = Paginator(readings, page_size)
+    page_obj = paginator.get_page(request.query_params.get("page", 1))
+    return Response({
+        "readings": [
+            {
+                "temperature": reading.temperature,
+                "humidity": reading.humidity,
+                "timestamp": timezone.localtime(reading.timestamp).isoformat(),
+            }
+            for reading in page_obj
+        ],
+        "count": paginator.count,
+        "page": page_obj.number,
+        "num_pages": paginator.num_pages,
+        "has_previous": page_obj.has_previous(),
+        "has_next": page_obj.has_next(),
     })
 
 
-def history(request):
-    readings = SensorReading.objects.order_by('-timestamp')
+def frontend_app(request):
+    index_path = settings.BASE_DIR / "frontend" / "dist" / "index.html"
+    if not index_path.is_file():
+        raise Http404("React build missing; run npm --prefix frontend run build.")
+    return FileResponse(index_path.open("rb"), content_type="text/html")
 
-    date_start = request.GET.get('start', '')
-    date_end = request.GET.get('end', '')
-    if date_start:
-        readings = readings.filter(timestamp__date__gte=date_start)
-    if date_end:
-        readings = readings.filter(timestamp__date__lte=date_end)
 
-    paginator = Paginator(readings, 50)
-    page_obj = paginator.get_page(request.GET.get('page'))
-
-    return render(request, 'sensor_data/history.html', {
-        'page_obj': page_obj,
-        'date_start': date_start,
-        'date_end': date_end,
-    })
+dashboard = frontend_app
+history = frontend_app
 
 
 def export_csv(request):

@@ -1,29 +1,26 @@
-#include <ESP8266WiFi.h>
-#include <PubSubClient.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <DHT.h>
 
-// --- 1. Paramètres Wi-Fi ---
+// --- 1. Paramètres Wi-Fi (2.4 GHz uniquement) ---
 const char* ssid = "Test";
 const char* password = "Test";
 
-// --- 2. Paramètres Mosquitto (MQTT) ---
-const char* mqtt_server = "broker.hivemq.com";
-const int mqtt_port = 1883;
-const char* mqtt_topic = "nouhaila7/esp8266/dht11";
+// --- 2. Adresse de l'API Django ---
+const char* serverUrl = "https://mohamedtalhaouii.pythonanywhere.com/api/data/";
 
 // --- 3. Configuration du capteur DHT11 ---
-#define DHTPIN D4      // Broche DATA du DHT11 branchée sur D4 (GPIO2)
+#define DHTPIN 4        // DATA du DHT11 sur GPIO4
 #define DHTTYPE DHT11
 DHT dht(DHTPIN, DHTTYPE);
 
-WiFiClient espClient;
-PubSubClient client(espClient);
+WiFiClientSecure secureClient;
 
 unsigned long lastSend = 0;
 const unsigned long interval = 10000; // Envoi toutes les 10 secondes
 
 void setup_wifi() {
-  delay(10);
   Serial.print("Connexion au Wi-Fi : ");
   Serial.println(ssid);
 
@@ -39,34 +36,22 @@ void setup_wifi() {
   Serial.println(WiFi.localIP());
 }
 
-void reconnect_mqtt() {
-  while (!client.connected()) {
-    Serial.print("Connexion à Mosquitto...");
-    String clientId = "ESP8266-Nouhaila-" + String(random(0xffff), HEX);
-
-    if (client.connect(clientId.c_str())) {
-      Serial.println(" connecté !");
-    } else {
-      Serial.print(" échec (code=");
-      Serial.print(client.state());
-      Serial.println("). Nouvel essai dans 5 secondes...");
-      delay(5000);
-    }
-  }
-}
-
 void setup() {
   Serial.begin(115200);
   dht.begin();
   setup_wifi();
-  client.setServer(mqtt_server, mqtt_port);
+
+  // Ignore la vérification du certificat (simple, mais moins sécurisé)
+  secureClient.setInsecure();
 }
 
 void loop() {
-  if (!client.connected()) {
-    reconnect_mqtt();
+  // Reconnexion Wi-Fi si nécessaire
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+    delay(1000);
+    return;
   }
-  client.loop();
 
   unsigned long now = millis();
   if (now - lastSend >= interval) {
@@ -80,14 +65,26 @@ void loop() {
       return;
     }
 
-    // Format JSON attendu par l'API Django (/api/data/)
     String payload = "{\"temperature\": " + String(temperature, 1) +
                      ", \"humidity\": " + String(humidity, 1) + "}";
 
-    if (client.publish(mqtt_topic, payload.c_str())) {
-      Serial.println("Publié sur Mosquitto : " + payload);
+    HTTPClient http;
+    http.setTimeout(10000);
+    http.begin(secureClient, serverUrl);
+    http.addHeader("Content-Type", "application/json");
+    int httpCode = http.POST(payload);
+
+    if (httpCode >= 200 && httpCode < 300) {
+      Serial.println("Données envoyées à Django : " + payload);
     } else {
-      Serial.println("Échec de la publication MQTT.");
+      Serial.print("Échec de l'envoi HTTP (code=");
+      Serial.print(httpCode);
+      Serial.println(")");
+      if (httpCode < 0) {
+        Serial.println(http.errorToString(httpCode));
+      }
     }
+
+    http.end();
   }
 }
