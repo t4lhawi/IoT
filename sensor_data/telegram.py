@@ -1,5 +1,5 @@
 import json
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from django.conf import settings
@@ -36,8 +36,36 @@ def send_telegram_alert(alert):
     try:
         with urlopen(request, timeout=10) as response:
             result = json.loads(response.read().decode("utf-8"))
-    except (URLError, TimeoutError, ValueError):
-        raise TelegramDeliveryError from None
+    except HTTPError as error:
+        try:
+            error_body = json.loads(error.read().decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            error_body = {}
+        description = (
+            error_body.get("description")
+            if isinstance(error_body, dict)
+            else None
+        )
+        detail = description or "Telegram rejected the request."
+        raise TelegramDeliveryError(
+            f"Telegram API returned HTTP {error.code}: {detail}"
+        ) from None
+    except URLError as error:
+        if isinstance(error.reason, TimeoutError):
+            detail = "Telegram API request timed out."
+        else:
+            reason = error.reason
+            if isinstance(reason, OSError):
+                reason = reason.strerror or reason.__class__.__name__
+            detail = f"Telegram network error: {reason}"
+        raise TelegramDeliveryError(detail) from None
+    except TimeoutError:
+        raise TelegramDeliveryError("Telegram API request timed out.") from None
+    except (UnicodeDecodeError, ValueError):
+        raise TelegramDeliveryError("Telegram API returned invalid JSON.") from None
 
     if not isinstance(result, dict) or result.get("ok") is not True:
-        raise TelegramDeliveryError
+        description = result.get("description") if isinstance(result, dict) else None
+        raise TelegramDeliveryError(
+            description or "Telegram rejected the request."
+        )
