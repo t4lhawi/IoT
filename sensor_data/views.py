@@ -7,11 +7,10 @@ from django.http import FileResponse, Http404, HttpResponse
 from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from .models import SensorReading
+from .models import AlerteHistorique, SensorReading
 import json
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
-from .models import AlerteHistorique
 
 from .telegram import (
     TelegramConfigurationError,
@@ -20,6 +19,25 @@ from .telegram import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _deliver_telegram_alert(alert):
+    try:
+        send_telegram_alert(alert)
+        return {"status": "sent"}
+    except TelegramConfigurationError:
+        logger.error("Telegram alert not sent: bot token or chat ID is not configured.")
+        return {
+            "status": "not_configured",
+            "detail": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on the server.",
+        }
+    except TelegramDeliveryError as error:
+        detail = str(error) or "Telegram API request failed."
+        logger.error("Telegram alert delivery failed: %s", detail)
+        return {
+            "status": "failed",
+            "detail": detail,
+        }
 
 
 @csrf_exempt
@@ -39,21 +57,7 @@ def api_alerts(request):
         except (json.JSONDecodeError, TypeError, ValueError) as error:
             return JsonResponse({"status": "error", "detail": str(error)}, status=400)
 
-        try:
-            send_telegram_alert(alerte)
-            telegram_status = {"status": "sent"}
-        except TelegramConfigurationError:
-            logger.error("Telegram alert not sent: bot token or chat ID is not configured.")
-            telegram_status = {
-                "status": "not_configured",
-                "detail": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on the server.",
-            }
-        except TelegramDeliveryError:
-            logger.error("Telegram alert delivery failed.")
-            telegram_status = {
-                "status": "failed",
-                "detail": "The alert was saved, but Telegram delivery failed.",
-            }
+        telegram_status = _deliver_telegram_alert(alerte)
 
         return JsonResponse(
             {"status": "ok", "id": alerte.id, "telegram": telegram_status},
@@ -86,10 +90,58 @@ def _format_dt(dt, fmt):
 def receive_data(request):
     temp = request.data.get('temperature')
     hum = request.data.get('humidity')
-    if temp is not None and hum is not None:
-        SensorReading.objects.create(temperature=temp, humidity=hum)
-        return Response({"status": "success"}, status=201)
-    return Response({"error": "Données invalides"}, status=400)
+    if temp is None or hum is None:
+        return Response({"error": "Données invalides"}, status=400)
+    try:
+        temperature = float(temp)
+        humidity = float(hum)
+    except (TypeError, ValueError):
+        return Response({"error": "Données invalides"}, status=400)
+
+    previous = SensorReading.objects.order_by("-timestamp").first()
+    reading = SensorReading.objects.create(
+        temperature=temperature,
+        humidity=humidity,
+    )
+    is_high = temperature > 8 or humidity > 85
+    was_high = previous is not None and (
+        previous.temperature > 8 or previous.humidity > 85
+    )
+    response_data = {"status": "success"}
+
+    if is_high and not was_high:
+        last_number = (
+            AlerteHistorique.objects.order_by("-numero_alerte")
+            .values_list("numero_alerte", flat=True)
+            .first()
+            or 0
+        )
+        numero_alerte = last_number + 1
+        if numero_alerte < 5:
+            operateur = "Opérateur 1"
+        elif numero_alerte < 10:
+            operateur = "Opérateur 2"
+        else:
+            operateur = "Opérateur 3"
+
+        reasons = []
+        if temperature > 8:
+            reasons.append("Température élevée (> 8 °C)")
+        if humidity > 85:
+            reasons.append("Humidité élevée (> 85 %)")
+        alerte = AlerteHistorique.objects.create(
+            numero_alerte=numero_alerte,
+            operateur=operateur,
+            temperature=reading.temperature,
+            humidity=reading.humidity,
+            message=" et ".join(reasons),
+        )
+        response_data["alert"] = {
+            "id": alerte.id,
+            "telegram": _deliver_telegram_alert(alerte),
+        }
+
+    return Response(response_data, status=201)
 
 
 @api_view(["GET"])
