@@ -4,6 +4,7 @@ import os
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+<<<<<<< HEAD
 # --- Secrets: read from environment variables (set them in the PythonAnywhere
 # WSGI file, above the get_wsgi_application() import). Never hardcode them. ---
 # Example in the WSGI file:
@@ -13,6 +14,17 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get('SECRET_KEY', 'dmRD3VK3mTYi9pdAfL7grtVyTmZ9NVP4koyLucuxwHU=')
 TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '9202132655:AAE9Q97EzlKxJoPfrE7Y7p8Ze1muzA6O3Bs')
 TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '1783986188')
+=======
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+
+# Quick-start development settings - unsuitable for production
+# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
+
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = 'django-insecure-x_4+&26)^y#0i^ija8u_ewsb&y9n3y304&q4=1jb#v$hhif%cj'
+>>>>>>> 917e28abe75bdb3f52d0c1061637584c7a7883ff
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = False

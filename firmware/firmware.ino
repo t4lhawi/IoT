@@ -25,11 +25,18 @@ void setup_wifi() {
   Serial.println(ssid);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(ssid, password);
 
-  while (WiFi.status() != WL_CONNECTED) {
+  unsigned long started = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - started < 20000) {
     delay(500);
     Serial.print(".");
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("\nÉchec de connexion Wi-Fi (délai dépassé).");
+    return;
   }
 
   Serial.println("\nWi-Fi connecté ! Adresse IP : ");
@@ -48,8 +55,9 @@ void setup() {
 void loop() {
   // Reconnexion Wi-Fi si nécessaire
   if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Wi-Fi déconnecté; nouvelle tentative...");
     WiFi.reconnect();
-    delay(1000);
+    delay(5000);
     return;
   }
 
@@ -70,16 +78,20 @@ void loop() {
 
     HTTPClient http;
     http.setTimeout(10000);
-    http.begin(secureClient, serverUrl);
+    if (!http.begin(secureClient, serverUrl)) {
+      Serial.println("Impossible d'initialiser la requête HTTP.");
+      return;
+    }
     http.addHeader("Content-Type", "application/json");
     int httpCode = http.POST(payload);
+    Serial.print("Code HTTP : ");
+    Serial.println(httpCode);
+    String responseBody = http.getString();
+    Serial.println("Réponse du serveur : " + responseBody);
 
     if (httpCode >= 200 && httpCode < 300) {
       Serial.println("Données envoyées à Django : " + payload);
     } else {
-      Serial.print("Échec de l'envoi HTTP (code=");
-      Serial.print(httpCode);
-      Serial.println(")");
       if (httpCode < 0) {
         Serial.println(http.errorToString(httpCode));
       }
