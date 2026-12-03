@@ -4,7 +4,7 @@ import os
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "9202132655:AAExOIG8AFAwd6yIk62T08OUBWcMvyTEHVI")
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "9202132655:AAE9Q97EzlKxJoPfrE7Y7p8Ze1muzA6O3Bs")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "1783986188")
 
 
